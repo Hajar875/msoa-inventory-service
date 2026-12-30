@@ -1,0 +1,56 @@
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory-deployment
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: inventory
+  template:
+    metadata:
+      labels:
+        app: inventory
+    spec:
+      containers:
+        - name: inventory-container
+          image: hajar21/inventory-service:1.0
+          imagePullPolicy: Always
+
+          ports:
+            - name: http
+              containerPort: 8083
+              protocol: TCP
+            - name: grpc
+              containerPort: 50051
+              protocol: TCP
+
+          env:
+            - name: DB_HOST
+              value: inventory-db
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_USER
+              value: inventory
+            - name: DB_NAME
+              value: inventory
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: inventory-db-secret
+                  key: POSTGRES_PASSWORD
+            - name: AUTH_JWT_SECRET
+              valueFrom: {secretKeyRef: {name: inventory-jwt-config, key: AUTH_JWT_SECRET, optional: true}}
+            - name: INVENTORY_JWT_ISSUER
+              valueFrom: {secretKeyRef: {name: inventory-jwt-config, key: INVENTORY_JWT_ISSUER, optional: true}}
+            - name: INVENTORY_JWT_AUDIENCE
+              valueFrom: {secretKeyRef: {name: inventory-jwt-config, key: INVENTORY_JWT_AUDIENCE, optional: true}}
+
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
