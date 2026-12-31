@@ -31,6 +31,8 @@ gRPC Check, Reserve et Release transportent les données de stock. Une AC dédi�
 | Application fournisseur | Fournisseur authentifié | catalog:create et catalog:update avec contrôle du propriétaire côté serveur |
 
 
+Client Credentials convient au système automatisé sans utilisateur. POST /auth/oauth/token via gateway, Basic avec INVENTORY_CLIENT_ID et INVENTORY_CLIENT_SECRET, formulaire grant_type=client_credentials et scope séparé par espaces. Jeton 900 s. Test réel : inventory:reserve rejeté 400 invalid_scope, read + write 200, PUT /inventory/api/inventory/1 avec {"stock":12} puis GET 200 et valeur 12 confirmée. HTTPS requis hors test local.
+
 ## Validation de la version publiée
 
 Image hajar21/inventory-service publiée avec les tags lab9 et latest. Empreinte commune au moment du test :
