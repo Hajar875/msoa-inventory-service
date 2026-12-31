@@ -1,47 +1,84 @@
-# Lab 9 — Inventory | Résultats finaux
+# Lab 9 — Résilience et sécurité du service Inventory
 
-## Q1–3. HPA sur Docker Desktop
+[Guide de lancement](README.md) · [Image Docker Hub](https://hub.docker.com/r/hajar21/inventory-service)
 
-HPA répartit les requêtes entre pods sans modifier les ressources individuelles. VPA seul ne crée pas de capacité horizontale. CPU demandé 200m, cible 70 %, bornes 1–6, départ 3 pods par essai.
+## Q1–3 · Adaptation à la charge
 
-| Charge | CPU théorique | Calcul | CPU HPA mesuré | Deployment prêt |
+Le **Horizontal Pod Autoscaler (HPA)** ajuste le nombre de réplicas selon la charge CPU. Cette approche convient aux ventes flash, car plusieurs pods peuvent traiter les requêtes en parallèle. Un VPA seul modifierait les ressources de chaque pod sans augmenter leur nombre.
+
+Chaque essai démarre avec **3 pods**. Chaque pod demande **200 mCPU**. Le [HPA](k8s/inventory-hpa.yaml) vise **70 %** d’utilisation et maintient entre **1 et 6 réplicas**.
+
+| Scénario | Utilisation théorique | Réplicas attendus | CPU mesuré par le HPA | Pods prêts |
 |---|---|---|---|---|
-| Normale | 40/200 = 20 % | ceil(3 × 20/70) = 1 | 23 % | 1/1 |
-| Vente flash | 180/200 = 90 % | ceil(3 × 90/70) = 4 | 93 % | 4/4 |
+| Charge normale | 40 / 200 = 20 % | ⌈3 × 20 / 70⌉ = 1 | 23 % | 1 sur 1 |
+| Vente flash | 180 / 200 = 90 % | ⌈3 × 90 / 70⌉ = 4 | 93 % | 4 sur 4 |
 
-Simulation CPU dans les pods inventory-lab9:local avec PostgreSQL, sans trafic commercial. Boucle active 4 ou 18 ms par tranche de 100 ms. Mesures ponctuelles kubectl top pods (35/40/46m et 186/118/184m) antérieures aux décisions HPA. Les fenêtres de mesure et le coût du processus expliquent les écarts. Les deux décisions correspondent au calcul. Stabilisation de baisse réduite à zéro uniquement dans le test. Commandes dans le namespace lab9-scale avec kubectl top pods, kubectl get hpa et kubectl get deploy.
-MissingEndpoints résolu sur ce noeud local par priorité Hostname et montage en lecture seule de /var/lib/kubelet/pki/kubelet.crt dans Metrics Server avec --kubelet-certificate-authority=/etc/kubelet.crt. APIService True. Renouveler la confiance lors de la rotation du certificat.
+**Les deux décisions correspondent aux prévisions.** Les essais sur Docker Desktop ont simulé la charge CPU avec une boucle active pendant 4 ou 18 ms par tranche de 100 ms. Ils utilisaient PostgreSQL et l’image locale `inventory-lab9:local`, avant l’ajout des certificats.
 
-## Q4–7. Contrôle HTTP
+Les mesures ponctuelles par pod étaient de 35, 40 et 46 mCPU en charge normale, puis de 186, 118 et 184 mCPU en vente flash. Ces relevés précèdent les décisions du HPA. Les fenêtres de mesure diffèrent. Pour accélérer le test de baisse, la fenêtre de stabilisation a été temporairement réduite à zéro.
 
-Accueil public, inscription et connexion publiques. Auth signe en HS256 pour une heure par défaut. Inventory vérifie signature, expiration, émission, sujet, émetteur et audience puis scope, même en accès direct. jti sert à la révocation côté Auth uniquement. Les JWT déjà émis restent utilisables dans Inventory jusqu’à expiration. GET et check pour clients authentifiés, reserve/release pour ADMIN, PUT du disponible pour ADMIN ou partenaire autorisé. Le gateway transmet Authorization.
+```sh
+kubectl -n lab9-scale top pods
+kubectl -n lab9-scale get hpa
+kubectl -n lab9-scale get deploy
+```
 
-Docker local via gateway, base SQLite temporaire : inscription 201, login et me 200, GET sans JWT ou JWT invalide 401, GET client 200, PUT client 403. Quatre tests unitaires/ASGI réussis, expiration comprise. Portée Inventory, sans validation des autres domaines de l’équipe ni Kafka.
+### Rétablissement des métriques
 
-## Q8–10. Orders vers Inventory
+Metrics Server ne pouvait pas vérifier le certificat du kubelet. Sur ce nœud local, la priorité donnée à `Hostname` et le montage en lecture seule de `/var/lib/kubelet/pki/kubelet.crt` ont rétabli la collecte. L’option `--kubelet-certificate-authority=/etc/kubelet.crt` a permis de conserver la vérification TLS. L’API des métriques est passée de `MissingEndpoints` à `Available=True`.
 
-gRPC Check, Reserve et Release transportent les données de stock. Une AC dédiée signe exclusivement le serveur inventory-service et le client Orders avec usages distincts. Chaque service possède sa seule clé et le certificat public de confiance. Check réel réussi avec certificat valide. Sans certificat et avec une autre AC, UNAVAILABLE avant traitement, journaux serveur confirmant respectivement certificat absent et signature invalide. Les flux Kafka et base nécessitent leur propre TLS.
+## Q4–7 · Authentification et autorisation
 
-## Q11–12. Partenaires
+La page d’accueil d’Inventory est publique. Auth expose l’inscription et la connexion, puis signe un JWT en HS256 valable une heure par défaut. La passerelle transmet l’en-tête `Authorization`.
 
-| Client | Propriétaire | Ressources et limites |
+Inventory vérifie la signature, le sujet (`sub`), les dates (`iat`, `exp`), l’émetteur (`iss`), l’audience (`aud`) et la permission requise (`scope`). Ces contrôles s’appliquent aussi aux appels directs. Seul Auth consulte la liste de révocation fondée sur `jti`. Un jeton révoqué peut donc rester utilisable dans Inventory jusqu’à son expiration.
+
+| Scénario testé | Résultat | Explication |
 |---|---|---|
-| Cabinet comptable | Direction financière | payments:read transactions, aucun remboursement |
-| Système de stock | Exploitant | inventory:read et inventory:write sur disponible, aucune réservation |
-| Application fournisseur | Fournisseur authentifié | catalog:create et catalog:update avec contrôle du propriétaire côté serveur |
+| Lecture sans jeton | 401 | Identité absente |
+| Jeton invalide ou expiré | 401 | Échec de la validation |
+| Modification par un client en lecture seule | 403 | Permission d’écriture absente |
+| Lecture avec `inventory:read` | 200 | Accès autorisé |
 
+Les clients authentifiés peuvent consulter le stock et vérifier un panier. Les administrateurs peuvent aussi modifier le disponible, réserver et libérer du stock. Le [tableau des routes](README.md#api-http) détaille les permissions.
 
-Client Credentials convient au système automatisé sans utilisateur. POST /auth/oauth/token via gateway, Basic avec INVENTORY_CLIENT_ID et INVENTORY_CLIENT_SECRET, formulaire grant_type=client_credentials et scope séparé par espaces. Jeton 900 s. Test réel : inventory:reserve rejeté 400 invalid_scope, read + write 200, PUT /inventory/api/inventory/1 avec {"stock":12} puis GET 200 et valeur 12 confirmée. HTTPS requis hors test local.
+Les essais via la passerelle avec SQLite temporaire ont confirmé l’inscription (201), la connexion (200) et la consultation du profil (200). Les quatre tests automatisés ont également réussi, y compris le contrôle des cinq routes HTTP.
 
-## Validation de la version publiée
+## Q8–10 · Authentification mutuelle entre Orders et Inventory
 
-Image hajar21/inventory-service publiée avec les tags lab9 et latest. Empreinte commune au moment du test :
+Orders appelle Inventory par gRPC pour vérifier, réserver et libérer du stock. Une autorité de certification dédiée signe le certificat serveur d’Inventory et le certificat client d’Orders. Chaque service conserve sa propre clé privée et le certificat public de l’autorité.
 
-    sha256:0a91e56727acab09ab80c3620c9a86e4868ca251dad725275317513ea32f79d0
+| Certificat client | Résultat de l’appel `Check` |
+|---|---|
+| Certificat Orders valide | La vérification du stock réussit. |
+| Aucun certificat | Le serveur refuse la connexion avant le traitement de la requête. |
+| Certificat signé par une autre autorité | Le serveur rejette la signature. |
 
-- Quatre tests réussis sans réseau, dont la matrice JWT sur les cinq routes.
-- PostgreSQL 16 et Compose : GET sans jeton 401, PUT lecture seule 403, stock négatif 422, réservation par partenaire 403. Check, PUT, GET, reserve et release autorisés 200. Disponible mesuré 12 → 10 → 12. Les trois scénarios mTLS sont confirmés.
-- Gateway et Auth du projet collectif avec base Inventory SQLite temporaire : scope reserve refusé 400, jeton de lecture accordé 200, GET 200 et PUT 403.
-- Docker Desktop : trois pods Inventory prêts sur trois avec Secrets JWT et TLS. Chaque pod a redémarré une fois lors du démarrage simultané de PostgreSQL et du service. Le guide sépare ces étapes. Les mesures HPA de Q1–3 portent sur la première image locale, avant le montage des certificats.
+Dans les deux cas de refus, gRPC renvoie `UNAVAILABLE`. Les journaux TLS permettent de distinguer les causes. Les connexions à PostgreSQL et à Kafka nécessitent leur propre configuration TLS.
 
-Les scripts et commandes sont dans le [guide de lancement](README.md).
+## Q11–12 · Accès des partenaires avec OAuth 2.0
+
+| Client | Propriétaire des ressources | Permissions proposées | Restriction |
+|---|---|---|---|
+| Cabinet comptable | Direction financière | `payments:read` | Consulter les transactions sans effectuer de remboursement |
+| Système de gestion des stocks | Exploitant | `inventory:read`, `inventory:write` | Modifier uniquement le disponible |
+| Application fournisseur | Fournisseur authentifié | `catalog:create`, `catalog:update` | Créer ou modifier uniquement ses propres produits |
+
+Le flux **Client Credentials** permet au système de gestion des stocks de fonctionner sans intervention humaine. Le partenaire s’authentifie auprès de `POST /auth/oauth/token` avec HTTP Basic. Le formulaire contient `grant_type=client_credentials` et les permissions demandées, séparées par des espaces. Le jeton expire après **15 minutes**. HTTPS est requis hors test local.
+
+| Test via la passerelle | Résultat |
+|---|---|
+| Demande de `inventory:reserve` | 400 · `invalid_scope` |
+| Lecture avec un jeton de lecture seule | 200 |
+| Écriture avec le même jeton | 403 |
+| Modification avec `inventory:write`, puis lecture avec `inventory:read` | 200 pour les deux appels, stock confirmé à 12 |
+
+## Vérification de l’image publiée
+
+- **PostgreSQL 16** — Le stock disponible est passé de 12 à 10 après réservation, puis à 12 après libération. Une quantité négative a renvoyé 422. La tentative de réservation du partenaire a renvoyé 403.
+- **Kubernetes** — Les trois pods Inventory sont devenus prêts. Chacun a redémarré une fois lors du démarrage simultané avec PostgreSQL. Le guide prévoit désormais un démarrage en deux étapes.
+- **Docker Hub** — Les tags `lab9` et `latest` partageaient la même empreinte au moment des tests.
+
+```text
+sha256:0a91e56727acab09ab80c3620c9a86e4868ca251dad725275317513ea32f79d0
+```
