@@ -31,7 +31,7 @@ class InventoryHTTPTests(unittest.IsolatedAsyncioTestCase):
     async def test_routes(self):
         read_scope = "inventory:read"
         reserve_scope = "inventory:reserve"
-        cases = []
+        cases = [("PUT", "/api/inventory/1", "inventory:write", read_scope)]
         cases.append(("GET", "/api/inventory/1", read_scope, reserve_scope))
         cases.append(("POST", "/api/inventory/check", read_scope, reserve_scope))
         cases.append(("POST", "/api/inventory/reserve", reserve_scope, read_scope))
@@ -43,4 +43,3 @@ class InventoryHTTPTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await request(method, path, token(scope=wrong)), 403)
                     self.assertEqual(await request(method, path, token(scope=good, exp=int(time.time())-1)), 401)
                     self.assertEqual(await request(method, path, token(scope=good)), 418)
-                    

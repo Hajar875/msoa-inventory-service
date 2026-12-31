@@ -94,8 +94,6 @@ def start_server():
             require_client_auth=True,
         )
         server.add_secure_port("[::]:50051", credentials)
-    elif os.getenv("INVENTORY_ALLOW_INSECURE") == "1":
-        server.add_insecure_port("[::]:50051")
     else:
         return None
 

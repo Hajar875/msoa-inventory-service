@@ -1,1 +1,1 @@
-{"spec":{"template":{"spec":{"containers":[{"name":"inventory-container","image":"inventory-lab9:local","imagePullPolicy":"Never"}]}}}}
+{"spec":{"template":{"spec":{"containers":[{"name":"inventory-container","image":"hajar21/inventory-service:lab9","imagePullPolicy":"IfNotPresent"}]}}}}
